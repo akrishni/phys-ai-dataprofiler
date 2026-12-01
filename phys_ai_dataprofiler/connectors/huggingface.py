@@ -131,6 +131,7 @@ class RunReport:
     run_cost_s: float
     verdict: dict | None = None            # set when --requirements is given
     lerobot_episodes: dict | None = None   # per-episode video spans (meta/episodes), when overlap is checked
+    totals_by_group: dict[str, dict] | None = None   # set when --group-by-depth is given
 
 
 # --------------------------------------------------------------------------- #
@@ -591,6 +592,24 @@ def build_totals(files: list[FileReport]) -> dict:
     }
 
 
+def _group_key(path: str, depth: int) -> str:
+    """The first `depth` path segments, e.g. depth 3 on "data/train/pick/ep0/episode.mcap" -> "data/train/pick".
+    A path with fewer segments than `depth` groups under itself, whole."""
+    parts = path.split("/")
+    return "/".join(parts[:depth]) if len(parts) > depth else path
+
+
+def build_totals_by_group(files: list[FileReport], depth: int) -> dict[str, dict]:
+    """Totals per path-prefix group, for datasets whose files are organised by task/split/episode
+    (e.g. --group-by-depth 3 on "data/<split>/<task>/<episode>/episode.mcap" groups by split+task).
+    Sorted by file count descending: the most-represented group first."""
+    groups: dict[str, list[FileReport]] = {}
+    for f in files:
+        groups.setdefault(_group_key(f.repo_path, depth), []).append(f)
+    by_group = {key: build_totals(group_files) for key, group_files in groups.items()}
+    return dict(sorted(by_group.items(), key=lambda kv: kv[1]["files"], reverse=True))
+
+
 def render_markdown(run: RunReport, verdict_md: str | None = None) -> str:
     L: list[str] = []
     no_prefix = run.repo_type in ("local", "s3")
@@ -630,6 +649,17 @@ def render_markdown(run: RunReport, verdict_md: str | None = None) -> str:
     L.append(f"| Total duration | {t['duration_s']} s |")
     L.append(f"| Findings | {t['findings']} (warn {t['warnings']}, error {t['errors']}) |")
     L.append("")
+
+    if run.totals_by_group:
+        L.append("## By group")
+        L.append("")
+        L.append("| Group | Files | Valid | Invalid | Size | Read | Duration | Findings |")
+        L.append("|---|---|---|---|---|---|---|---|")
+        for key, g in run.totals_by_group.items():
+            L.append(f"| `{key}` | {g['files']} | {g['valid']} | {g['invalid_or_errored']} | "
+                     f"{_human_size(g['bytes'])} | {_human_size(g['bytes_fetched'])} ({_pct(g['bytes_fetched'], g['bytes'])}) | "
+                     f"{g['duration_s']} s | {g['findings']} (warn {g['warnings']}, error {g['errors']}) |")
+        L.append("")
 
     L.append("## Files")
     L.append("")
@@ -835,6 +865,14 @@ def print_console_summary(run: RunReport, log) -> None:
     if run.files_skipped:
         log("")
         log(f"Skipped {len(run.files_skipped)} file(s); see report for reasons.")
+    if run.totals_by_group:
+        log("")
+        log(f"{'Group':<44} {'Files':>6} {'Valid':>6} {'Invalid':>8} {'Size':>10} {'Read':>10} {'Findings':>9}")
+        log("-" * 110)
+        for key, g in run.totals_by_group.items():
+            name = key if len(key) <= 42 else "..." + key[-39:]
+            log(f"{name:<44} {g['files']:>6} {g['valid']:>6} {g['invalid_or_errored']:>8} "
+                f"{_human_size(g['bytes']):>10} {_human_size(g['bytes_fetched']):>10} {g['findings']:>9}")
     log("=" * 110)
 
 
@@ -1081,6 +1119,7 @@ def run(args: argparse.Namespace) -> RunReport:
         totals=build_totals(reports),
         run_cost_s=round(time.time() - t_start, 2),
         lerobot_episodes=lerobot_episodes,
+        totals_by_group=build_totals_by_group(reports, args.group_by_depth) if args.group_by_depth else None,
     )
 
 
@@ -1189,6 +1228,10 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     io.add_argument("--no-rich", action="store_true", help="Download mode: skip the deep (message-level) inspector")
     io.add_argument("--print-json", action="store_true", help="Also print the JSON report to stdout")
     io.add_argument("--quiet", action="store_true", help="Suppress progress output on stderr")
+    io.add_argument("--group-by-depth", type=int, metavar="N",
+                    help="Break totals down by the first N path segments (e.g. 3 on "
+                         "data/train/<task>/<episode>/episode.mcap groups by split+task). "
+                         "Report-only; does not affect which files are selected.")
     return p
 
 

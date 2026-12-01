@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from phys_ai_dataprofiler.connectors.huggingface import (  # noqa: E402
-    FileReport, HuggingFaceConnector, RemoteFile, _human_size, _sidecar_path, _sniff_local_format, _to_jsonable,
-    build_totals, inspect_local_file)
+    FileReport, HuggingFaceConnector, RemoteFile, _group_key, _human_size, _sidecar_path, _sniff_local_format,
+    _to_jsonable, build_totals, build_totals_by_group, inspect_local_file)
 from phys_ai_dataprofiler.remote.inspector import sniff_format  # noqa: E402
 from phys_ai_dataprofiler.remote.range_file import LocalRangeFile  # noqa: E402
 
@@ -157,6 +157,39 @@ def test_small_helpers() -> None:
     check(build_totals([])["fetched_pct"] is None, "no files: fetched_pct is None, not a division by zero")
 
 
+def test_group_key() -> None:
+    check(_group_key("data/train/pick/ep0/episode.mcap", 3) == "data/train/pick",
+          "depth 3 groups by the first three path segments")
+    check(_group_key("data/train/pick/ep0/episode.mcap", 1) == "data",
+          "depth 1 groups by the top-level folder")
+    check(_group_key("a.mcap", 3) == "a.mcap",
+          "a path shorter than depth groups under itself, whole")
+    check(_group_key("videos/wrist/chunk-000/file.mp4", 2) == "videos/wrist",
+          "depth 2 recovers per-camera grouping without any mp4-specific logic")
+
+
+def test_build_totals_by_group() -> None:
+    def fr(path, fmt, valid, **summary):
+        r = FileReport(repo_path=path, local_path=None, size_bytes=100, detected_format=fmt, valid=valid)
+        r.bytes_fetched, r.requests, r.summary = 10, 1, summary
+        return r
+
+    files = [
+        fr("data/train/pick/ep0/episode.mcap", "mcap", True, duration_s=1.0, findings=1),
+        fr("data/train/pick/ep1/episode.mcap", "mcap", False),
+        fr("data/train/place/ep0/episode.mcap", "mcap", True, duration_s=2.0),
+    ]
+    by_group = build_totals_by_group(files, 3)
+    check(set(by_group) == {"data/train/pick", "data/train/place"}, f"grouped by split+task: {set(by_group)}")
+    check(by_group["data/train/pick"]["files"] == 2 and by_group["data/train/pick"]["valid"] == 1,
+          "pick group: 2 files, 1 valid")
+    check(by_group["data/train/place"]["files"] == 1 and by_group["data/train/place"]["valid"] == 1,
+          "place group: 1 file, 1 valid")
+    check(list(by_group) == ["data/train/pick", "data/train/place"],
+          "groups sorted by file count descending (pick has 2, place has 1)")
+    check(build_totals_by_group([], 3) == {}, "no files: no groups")
+
+
 def cli(*args) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-m", "phys_ai_dataprofiler", *args], capture_output=True, text=True,
                           cwd=TMP, env={**os.environ, "PYTHONPATH": str(ROOT)})
@@ -190,6 +223,8 @@ def main() -> None:
     test_sniff()
     test_jsonable()
     test_small_helpers()
+    test_group_key()
+    test_build_totals_by_group()
     test_cli_errors()
     print("all checks passed")
 

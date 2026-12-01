@@ -120,6 +120,40 @@ def test_requirements_check_against_local_dir() -> None:
     check(r.returncode in (0, 1, 4), f"check against a local dir runs end to end: {r.returncode} {r.stderr}")
 
 
+def test_group_by_depth_end_to_end() -> None:
+    data_dir = TMP / "dataset_grouped"
+    for task, episode in [("pick", "ep0"), ("pick", "ep1"), ("place", "ep0")]:
+        ep_dir = data_dir / "train" / task / episode
+        ep_dir.mkdir(parents=True)
+        shutil.copy(ROOT / "samples" / "sample.mcap", ep_dir / "episode.mcap")
+    report_dir = TMP / "reports_grouped"
+
+    r = cli(str(data_dir), "--ext", ".mcap", "--group-by-depth", "2",
+            "--report-dir", str(report_dir), "--report-name", "grouped_run")
+    check(r.returncode == 0, f"grouped profile exits 0: {r.stderr}")
+
+    rep = json.loads((report_dir / "grouped_run.json").read_text())
+    by_group = rep["totals_by_group"]
+    check(set(by_group) == {"train/pick", "train/place"}, f"grouped by split+task: {set(by_group or {})}")
+    check(by_group["train/pick"]["files"] == 2 and by_group["train/place"]["files"] == 1,
+          f"file counts per group: {by_group}")
+    check(list(by_group) == ["train/pick", "train/place"],
+          "groups ordered by file count descending in the JSON report too")
+
+    md = (report_dir / "grouped_run.md").read_text()
+    check("## By group" in md and "train/pick" in md and "train/place" in md,
+          "markdown report has a by-group breakdown")
+
+    # Without --group-by-depth, the field is absent (no behavior change for existing users).
+    r2 = cli(str(data_dir), "--ext", ".mcap", "--report-dir", str(TMP / "reports_ungrouped"),
+             "--report-name", "ungrouped_run")
+    check(r2.returncode == 0, f"ungrouped profile exits 0: {r2.stderr}")
+    rep2 = json.loads((TMP / "reports_ungrouped" / "ungrouped_run.json").read_text())
+    check(rep2["totals_by_group"] is None, "no --group-by-depth: totals_by_group stays None")
+    md2 = (TMP / "reports_ungrouped" / "ungrouped_run.md").read_text()
+    check("## By group" not in md2, "no --group-by-depth: no by-group section in the markdown")
+
+
 def main() -> None:
     test_list_files()
     test_connect_errors_and_single_file()
@@ -127,6 +161,7 @@ def main() -> None:
     test_single_file_target()
     test_delete_after_does_not_delete_source()
     test_requirements_check_against_local_dir()
+    test_group_by_depth_end_to_end()
     print("all checks passed")
 
 
