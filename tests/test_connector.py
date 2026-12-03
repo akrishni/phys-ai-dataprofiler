@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +83,30 @@ def test_select_files() -> None:
     check(sum(f.path.startswith("data/") for f in sel) == 2 and len(sel) == 4, "kinds take turns past one round")
     sel, skipped = HuggingFaceConnector.select_files([], extensions=["mcap"])
     check(sel == [] and skipped == [], "empty repo: nothing selected, nothing skipped")
+
+
+def test_select_files_group_by_depth() -> None:
+    # Shaped like XDOF/ABC-130k: one task has far more episodes than the others, so without
+    # stratification a --max-files sample in plain path order comes almost entirely from "pick".
+    tasks = {"pick": 25, "place": 2, "sort": 2, "fold": 2, "wipe": 2}
+    files = [RemoteFile(f"data/train/{task}/ep{i:03d}/episode.mcap", 10, None)
+             for task, n in tasks.items() for i in range(n)]
+
+    sel, _ = HuggingFaceConnector.select_files(files, extensions=["mcap"], max_files=10)
+    counts = Counter(f.path.split("/")[2] for f in sel)
+    check(counts["pick"] == 8, f"without group_by_depth, --max-files in path order is dominated by the big task: {counts}")
+
+    sel, _ = HuggingFaceConnector.select_files(files, extensions=["mcap"], max_files=10, group_by_depth=3)
+    by_task = {f.path.split("/")[2] for f in sel}
+    check(len(by_task) == 5, f"with group_by_depth=3, --max-files spreads across every task: {by_task}")
+    check(sorted(f.path.split("/")[2] for f in sel).count("pick") == 2,
+          "round-robin gives the big task its fair share, not a majority, once every small task is exhausted")
+
+    # group_by_depth without max_files has nothing to stratify; selection is unaffected.
+    sel_a, _ = HuggingFaceConnector.select_files(files, extensions=["mcap"])
+    sel_b, _ = HuggingFaceConnector.select_files(files, extensions=["mcap"], group_by_depth=3)
+    check([f.path for f in sel_a] == [f.path for f in sel_b],
+          "group_by_depth with no --max-files doesn't change the selection")
 
 
 def test_sniff() -> None:
@@ -220,6 +245,7 @@ def test_cli_errors() -> None:
 
 def main() -> None:
     test_select_files()
+    test_select_files_group_by_depth()
     test_sniff()
     test_jsonable()
     test_small_helpers()

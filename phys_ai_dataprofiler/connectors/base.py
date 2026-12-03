@@ -29,21 +29,17 @@ class RemoteFile:
     sha: str | None = None        # blob id / lfs sha, when the source has one
 
 
-def _interleave_kinds(files: list[RemoteFile]) -> list[RemoteFile]:
-    """Order files so a --max-files sample takes from every kind of file in the repo.
+def _interleave(files: list[RemoteFile], key_fn) -> list[RemoteFile]:
+    """Order files so a --max-files sample takes from every group `key_fn` puts them in, round-robin.
 
-    A LeRobot repo sorts `data/*.parquet` before `videos/<camera>/*.mp4`, so the first N paths would be
-    tables only and every camera would go unprofiled. Kinds are the top-level folder plus, under
-    `videos/`, the camera; each kind keeps its own path order and kinds take turns.
+    Each group keeps its own path order; groups take turns, and a group drops out of rotation once
+    it runs out of files.
     """
-    from phys_ai_dataprofiler.remote.mp4 import video_stream_name
-    kinds: dict[str, list[RemoteFile]] = {}
+    groups: dict[str, list[RemoteFile]] = {}
     for f in files:
-        top = f.path.split("/", 1)[0] if "/" in f.path else ""
-        kind = top + ("/" + video_stream_name(f.path)[0] if f.path.lower().endswith(".mp4") else "")
-        kinds.setdefault(kind, []).append(f)
+        groups.setdefault(key_fn(f), []).append(f)
     out: list[RemoteFile] = []
-    queues = list(kinds.values())
+    queues = list(groups.values())
     i = 0
     while queues:
         q = queues[i % len(queues)]
@@ -55,6 +51,35 @@ def _interleave_kinds(files: list[RemoteFile]) -> list[RemoteFile]:
     return out
 
 
+def _interleave_kinds(files: list[RemoteFile]) -> list[RemoteFile]:
+    """Order files so a --max-files sample takes from every kind of file in the repo.
+
+    A LeRobot repo sorts `data/*.parquet` before `videos/<camera>/*.mp4`, so the first N paths would be
+    tables only and every camera would go unprofiled. Kinds are the top-level folder plus, under
+    `videos/`, the camera.
+    """
+    from phys_ai_dataprofiler.remote.mp4 import video_stream_name
+
+    def kind(f: RemoteFile) -> str:
+        top = f.path.split("/", 1)[0] if "/" in f.path else ""
+        return top + ("/" + video_stream_name(f.path)[0] if f.path.lower().endswith(".mp4") else "")
+
+    return _interleave(files, kind)
+
+
+def group_key(path: str, depth: int) -> str:
+    """The first `depth` path segments, e.g. depth 3 on "data/train/pick/ep0/episode.mcap" -> "data/train/pick".
+    A path with fewer segments than `depth` groups under itself, whole."""
+    parts = path.split("/")
+    return "/".join(parts[:depth]) if len(parts) > depth else path
+
+
+def _interleave_by_key(files: list[RemoteFile], depth: int) -> list[RemoteFile]:
+    """Order files so a --max-files sample takes from every --group-by-depth group in turn, instead of
+    draining one group (e.g. one task in a dataset organised by task/episode) before touching the rest."""
+    return _interleave(files, lambda f: group_key(f.path, depth))
+
+
 def select_files(
     files: Iterable[RemoteFile],
     extensions: Iterable[str],
@@ -64,8 +89,15 @@ def select_files(
     max_files: int | None = None,
     max_file_bytes: int | None = None,
     max_total_bytes: int | None = None,
+    group_by_depth: int | None = None,
 ) -> tuple[list[RemoteFile], list[dict]]:
-    """Pick which files to inspect. Returns (selected, skipped_with_reason)."""
+    """Pick which files to inspect. Returns (selected, skipped_with_reason).
+
+    `group_by_depth`, given together with `max_files`, spreads the sample across the --group-by-depth
+    groups (round-robin) instead of taking the first `max_files` in plain path order — otherwise a
+    dataset organised by task/episode (e.g. "data/<split>/<task>/<episode>/...") can end up sampled
+    almost entirely from whichever task sorts first.
+    """
     exts = tuple(e.lower() if e.startswith(".") else f".{e.lower()}" for e in extensions)
     explicit_set = set(explicit or [])
     include = list(include or [])
@@ -77,7 +109,7 @@ def select_files(
 
     ordered = sorted(files, key=lambda x: x.path)
     if max_files is not None and not explicit_set:
-        ordered = _interleave_kinds(ordered)
+        ordered = _interleave_by_key(ordered, group_by_depth) if group_by_depth else _interleave_kinds(ordered)
     for f in ordered:
         if explicit_set:
             if f.path not in explicit_set:

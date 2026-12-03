@@ -57,7 +57,7 @@ from typing import Any, Iterable
 
 
 from phys_ai_dataprofiler import __version__
-from phys_ai_dataprofiler.connectors.base import RemoteFile, load_video_info, select_files
+from phys_ai_dataprofiler.connectors.base import RemoteFile, group_key as _group_key, load_video_info, select_files
 from phys_ai_dataprofiler.connectors.localfs import LocalFsConnector
 from phys_ai_dataprofiler.connectors.s3 import S3Connector, parse_s3_uri
 from phys_ai_dataprofiler.inspectors.mcap import McapFileInspector, MCAP_MAGIC
@@ -327,11 +327,13 @@ class HuggingFaceConnector:
         max_files: int | None = None,
         max_file_bytes: int | None = None,
         max_total_bytes: int | None = None,
+        group_by_depth: int | None = None,
     ) -> tuple[list[RemoteFile], list[dict]]:
         """Pick which files to inspect. Returns (selected, skipped_with_reason)."""
         return select_files(
             files, extensions, include=include, exclude=exclude, explicit=explicit,
             max_files=max_files, max_file_bytes=max_file_bytes, max_total_bytes=max_total_bytes,
+            group_by_depth=group_by_depth,
         )
 
     # -- access -------------------------------------------------------------
@@ -590,13 +592,6 @@ def build_totals(files: list[FileReport]) -> dict:
         "errors": sum(f.summary.get("errors", 0) or 0 for f in files)
                   + sum(1 for f in files if f.error),
     }
-
-
-def _group_key(path: str, depth: int) -> str:
-    """The first `depth` path segments, e.g. depth 3 on "data/train/pick/ep0/episode.mcap" -> "data/train/pick".
-    A path with fewer segments than `depth` groups under itself, whole."""
-    parts = path.split("/")
-    return "/".join(parts[:depth]) if len(parts) > depth else path
 
 
 def build_totals_by_group(files: list[FileReport], depth: int) -> dict[str, dict]:
@@ -896,6 +891,7 @@ def _select_and_prepare(connector, remote_files: list[RemoteFile], args, log, la
         max_files=args.max_files,
         max_file_bytes=int(args.max_file_mb * 1024 * 1024) if args.max_file_mb else None,
         max_total_bytes=int(args.max_total_mb * 1024 * 1024) if args.max_total_mb else None,
+        group_by_depth=args.group_by_depth,
     )
     log(f"Selected {len(selected)} file(s), "
         f"{_human_size(sum(f.size or 0 for f in selected))}; skipped {len(skipped)}; mode={args.mode}")
@@ -1208,6 +1204,12 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     sel.add_argument("--max-files", type=int, help="Stop after this many files")
     sel.add_argument("--max-file-mb", type=float, help="Skip files larger than this")
     sel.add_argument("--max-total-mb", type=float, help="Cap the total selected size")
+    sel.add_argument("--group-by-depth", type=int, metavar="N",
+                     help="Break totals down by the first N path segments (e.g. 3 on "
+                          "data/train/<task>/<episode>/episode.mcap groups by split+task). With "
+                          "--max-files, also spreads the sample evenly across these groups instead "
+                          "of taking the first N files in plain path order, which can otherwise come "
+                          "almost entirely from one group.")
 
     rq = p.add_argument_group("requirements")
     rq.add_argument("--requirements", "-r", metavar="FILE|preset:NAME",
@@ -1228,10 +1230,6 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     io.add_argument("--no-rich", action="store_true", help="Download mode: skip the deep (message-level) inspector")
     io.add_argument("--print-json", action="store_true", help="Also print the JSON report to stdout")
     io.add_argument("--quiet", action="store_true", help="Suppress progress output on stderr")
-    io.add_argument("--group-by-depth", type=int, metavar="N",
-                    help="Break totals down by the first N path segments (e.g. 3 on "
-                         "data/train/<task>/<episode>/episode.mcap groups by split+task). "
-                         "Report-only; does not affect which files are selected.")
     return p
 
 

@@ -154,6 +154,34 @@ def test_group_by_depth_end_to_end() -> None:
     check("## By group" not in md2, "no --group-by-depth: no by-group section in the markdown")
 
 
+def test_group_by_depth_stratifies_max_files() -> None:
+    # Shaped like XDOF/ABC-130k: one task ("pick") has far more episodes than four others.
+    data_dir = TMP / "dataset_skewed"
+    tasks = {"pick": 8, "place": 1, "sort": 1, "fold": 1, "wipe": 1}
+    for task, n in tasks.items():
+        for i in range(n):
+            ep_dir = data_dir / "train" / task / f"ep{i}"
+            ep_dir.mkdir(parents=True)
+            shutil.copy(ROOT / "samples" / "sample.mcap", ep_dir / "episode.mcap")
+
+    # Without --group-by-depth: a --max-files sample in plain path order comes mostly from "pick".
+    r1 = cli(str(data_dir), "--ext", ".mcap", "--max-files", "5",
+             "--report-dir", str(TMP / "reports_skewed_plain"), "--report-name", "plain_run")
+    check(r1.returncode == 0, f"plain sample exits 0: {r1.stderr}")
+    rep1 = json.loads((TMP / "reports_skewed_plain" / "plain_run.json").read_text())
+    tasks_seen_plain = [f["repo_path"].split("/")[1] for f in rep1["files"]]
+    check(tasks_seen_plain.count("pick") == 4,
+          f"without group_by_depth, the sample is dominated by the big task: {tasks_seen_plain}")
+
+    # With --group-by-depth 2 ("train/<task>"): the same --max-files spreads across every task.
+    r2 = cli(str(data_dir), "--ext", ".mcap", "--max-files", "5", "--group-by-depth", "2",
+             "--report-dir", str(TMP / "reports_skewed_stratified"), "--report-name", "stratified_run")
+    check(r2.returncode == 0, f"stratified sample exits 0: {r2.stderr}")
+    rep2 = json.loads((TMP / "reports_skewed_stratified" / "stratified_run.json").read_text())
+    tasks_seen_stratified = {f["repo_path"].split("/")[1] for f in rep2["files"]}
+    check(tasks_seen_stratified == set(tasks), f"with group_by_depth, the sample spans every task: {tasks_seen_stratified}")
+
+
 def main() -> None:
     test_list_files()
     test_connect_errors_and_single_file()
@@ -162,6 +190,7 @@ def main() -> None:
     test_delete_after_does_not_delete_source()
     test_requirements_check_against_local_dir()
     test_group_by_depth_end_to_end()
+    test_group_by_depth_stratifies_max_files()
     print("all checks passed")
 
 

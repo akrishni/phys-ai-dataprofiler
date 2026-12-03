@@ -231,7 +231,13 @@ phys-ai-dataprofiler org/dataset --group-by-depth 3    # data/<split>/<task>/<ep
 A dataset organised by task or split (`data/train/<task>/<episode>/episode.mcap`) can hide a
 problem in one task behind a healthy overall average. `--group-by-depth N` adds a report section
 broken down by the first `N` path segments — files, valid/invalid, size, bytes read, duration and
-findings per group, sorted by file count — without changing which files are selected or sampled.
+findings per group, sorted by file count.
+
+Combined with `--max-files`, `--group-by-depth` also makes the sample itself fair: files are taken
+round-robin across groups instead of in plain path order, so a `--max-files` run doesn't end up
+almost entirely from whichever group sorts first (a real dataset with 200+ tasks and one far larger
+than the rest would otherwise return a sample from just that one task). Without `--max-files`,
+`--group-by-depth` only affects the report, not which files are selected.
 
 Other options: `--workers` (parallel range requests, default 16), `--block-kb` (read block size),
 `--token` (else `HF_TOKEN`, `HUGGINGFACE_HUB_TOKEN`, or the `hf auth login` cache). Run with `--help` for
