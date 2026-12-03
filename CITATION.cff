@@ -6,8 +6,8 @@ authors:
   - family-names: Krishniyer
     given-names: Anand
     email: akrishniyer@gmail.com
-version: 0.7.0
-date-released: 2026-12-01
+version: 0.7.1
+date-released: 2026-12-03
 license: MIT
 repository-code: "https://github.com/akrishni/phys-ai-dataprofiler"
 url: "https://pypi.org/project/phys-ai-dataprofiler/"
